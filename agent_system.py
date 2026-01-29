@@ -1,127 +1,131 @@
 import streamlit as st
 import pandas as pd
-import os
 from datetime import datetime
+import gspread
+from google.oauth2.service_account import Credentials
 
-# --- 配置与初始化 ---
-st.set_page_config(page_title="武汉小代理-劳务操盘手", layout="wide")
-DATA_FILE_WORKERS = "workers.csv"
-DATA_FILE_JOBS = "jobs.csv"
-DATA_FILE_RECORDS = "records.csv"
+# --- 页面配置 ---
+st.set_page_config(page_title="武汉小代理-云端版", layout="wide")
 
-# --- 核心函数：数据读写 ---
-def load_data(file_name, columns):
-    if not os.path.exists(file_name):
-        return pd.DataFrame(columns=columns)
-    return pd.read_csv(file_name)
+# --- 核心：连接 Google Sheets ---
+@st.cache_resource
+def get_connection():
+    # 尝试从 Secrets 读取配置
+    try:
+        # 兼容两种 Secrets 格式 (直接粘贴JSON内容 或 TOML格式)
+        if "gcp_service_account" in st.secrets:
+            creds_dict = st.secrets["gcp_service_account"]
+        else:
+            # 如果你把 JSON 内容直接粘贴进去了，它通常是字典格式
+            creds_dict = dict(st.secrets)
+            
+        # 定义权限范围
+        scopes = ["https://www.googleapis.com/auth/spreadsheets"]
+        creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+        client = gspread.authorize(creds)
+        return client
+    except Exception as e:
+        st.error(f"⚠️ 连接失败！请检查 Streamlit Secrets 配置。\n错误信息: {e}")
+        return None
 
-def save_data(df, file_name):
-    df.to_csv(file_name, index=False)
-
-# --- 页面布局 ---
-st.title("🏭 武汉劳务小代理 - 核心操盘系统")
-st.sidebar.header("功能导航")
-menu = st.sidebar.radio("选择操作", ["👥 工友资源库 (流量)", "🏭 严选工厂库 (供应链)", "💰 派单与记账 (变现)"])
-
-# --- 模块一：工友资源库 ---
-if menu == "👥 工友资源库 (流量)":
-    st.header("👥 私域工友管理")
-    st.info("💡 这里的重点是：标记谁是'靠谱'的，谁是'刺头'。")
-
-    df_workers = load_data(DATA_FILE_WORKERS, ["姓名", "电话", "状态", "备注", "信任等级"])
-
-    with st.expander("➕ 添加新工友"):
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            name = st.text_input("工友姓名")
-        with col2:
-            phone = st.text_input("电话/微信")
-        with col3:
-            trust_level = st.selectbox("信任/靠谱等级", ["⭐⭐⭐ (老铁/熟人)", "⭐⭐ (普通)", "⭐ (有跑路风险)"])
-        
-        status = "待业"
-        note = st.text_input("备注 (例如：想去电子厂，不能上夜班)")
-        
-        if st.button("保存工友信息"):
-            if name:
-                new_worker = pd.DataFrame({"姓名": [name], "电话": [phone], "状态": [status], "备注": [note], "信任等级": [trust_level]})
-                df_workers = pd.concat([df_workers, new_worker], ignore_index=True)
-                save_data(df_workers, DATA_FILE_WORKERS)
-                st.success(f"工友 {name} 已入库！")
-            else:
-                st.error("姓名不能为空")
-
-    st.dataframe(df_workers, use_container_width=True)
-
-# --- 模块二：严选工厂库 ---
-if menu == "🏭 严选工厂库 (供应链)":
-    st.header("🏭 合作工厂/大包渠道")
-    st.warning("⚠️ 选品逻辑：优先'结算快'，其次才是'工价高'。")
-
-    df_jobs = load_data(DATA_FILE_JOBS, ["工厂名称", "区域", "工价(元/时)", "结算方式", "返费政策"])
-
-    with st.expander("➕ 录入新招募单"):
-        j_name = st.text_input("工厂/项目名称 (如：光谷联想、京东物流)")
-        col1, col2 = st.columns(2)
-        with col1:
-            j_area = st.selectbox("区域", ["武汉经开", "光谷东", "东西湖", "江夏", "其他"])
-            j_price = st.number_input("工价 (元/小时)", value=18.0)
-        with col2:
-            j_settle = st.selectbox("结算速度 (关键!)", ["日结 (最稳)", "周结", "月结 (压工资)", "工期结束结"])
-            j_rebate = st.text_input("返费政策 (如：打卡30天返1500)")
-
-        if st.button("发布招募单"):
-            if j_name:
-                new_job = pd.DataFrame({"工厂名称": [j_name], "区域": [j_area], "工价(元/时)": [j_price], "结算方式": [j_settle], "返费政策": [j_rebate]})
-                df_jobs = pd.concat([df_jobs, new_job], ignore_index=True)
-                save_data(df_jobs, DATA_FILE_JOBS)
-                st.success("新单子已上架！")
-            else:
-                st.error("工厂名称不能为空")
-
-    st.dataframe(df_jobs, use_container_width=True)
-
-# --- 模块三：派单与记账 ---
-if menu == "💰 派单与记账 (变现)":
-    st.header("💰 派单记录 & 利润预估")
+# --- 核心：读写功能 ---
+def load_data(sheet_name):
+    client = get_connection()
+    if not client: return pd.DataFrame()
     
-    df_workers = load_data(DATA_FILE_WORKERS, ["姓名", "电话"])
-    df_jobs = load_data(DATA_FILE_JOBS, ["工厂名称"])
-    df_records = load_data(DATA_FILE_RECORDS, ["日期", "工友", "去向工厂", "预估利润", "是否在职"])
+    try:
+        sh = client.open("武汉劳务系统数据库") # 这里必须和你建立的表格名字一模一样
+        try:
+            ws = sh.worksheet(sheet_name)
+        except:
+            # 如果没这个分页，就新建一个
+            ws = sh.add_worksheet(title=sheet_name, rows=100, cols=10)
+            # 初始化表头
+            if sheet_name == "工友表": ws.append_row(["姓名", "电话", "状态", "备注", "信任等级"])
+            elif sheet_name == "工厂表": ws.append_row(["工厂名称", "区域", "工价", "结算", "返费"])
+            elif sheet_name == "记录表": ws.append_row(["日期", "工友", "工厂", "利润", "是否在职"])
+            
+        data = ws.get_all_records()
+        return pd.DataFrame(data)
+    except Exception as e:
+        st.error(f"找不到表格，请确认 Google Sheet 名字叫 '武汉劳务系统数据库' 且已分享给机器人。\n错误: {e}")
+        return pd.DataFrame()
 
-    with st.form("dispatch_form"):
-        st.subheader("🚌 送人上车")
-        col1, col2 = st.columns(2)
-        with col1:
-            worker_list = df_workers["姓名"].tolist() if not df_workers.empty else ["无数据"]
-            selected_worker = st.selectbox("选择工友", worker_list)
-        with col2:
-            job_list = df_jobs["工厂名称"].tolist() if not df_jobs.empty else ["无数据"]
-            selected_job = st.selectbox("选择去向", job_list)
+def save_data(sheet_name, row_list):
+    client = get_connection()
+    if not client: return
+    try:
+        sh = client.open("武汉劳务系统数据库")
+        ws = sh.worksheet(sheet_name)
+        ws.append_row(row_list)
+        return True
+    except Exception as e:
+        st.error(f"写入失败: {e}")
+        return False
+
+# --- 界面逻辑 ---
+st.title("☁️ 武汉劳务 - 云端数据库版")
+menu = st.sidebar.radio("导航", ["👥 工友录入", "🏭 工厂发布", "💰 派单记账"])
+
+if menu == "👥 工友录入":
+    st.header("工友资源库 (数据直通 Google)")
+    with st.form("add_worker"):
+        c1, c2 = st.columns(2)
+        name = c1.text_input("姓名")
+        phone = c2.text_input("电话")
+        trust = st.selectbox("信任度", ["⭐⭐⭐", "⭐⭐", "⭐"])
+        note = st.text_input("备注")
+        if st.form_submit_button("保存"):
+            if name:
+                if save_data("工友表", [name, phone, "待业", note, trust]):
+                    st.success(f"已将 {name} 写入云端！")
+                    st.rerun()
+
+    st.subheader("最新名单")
+    df = load_data("工友表")
+    if not df.empty: st.dataframe(df)
+
+elif menu == "🏭 工厂发布":
+    st.header("工厂信息库")
+    with st.form("add_job"):
+        c1, c2 = st.columns(2)
+        j_name = c1.text_input("工厂名称")
+        j_area = c2.selectbox("区域", ["经开", "光谷", "东西湖", "江夏"])
+        j_price = c1.text_input("工价")
+        j_settle = c2.selectbox("结算", ["日结", "周结", "月结"])
+        if st.form_submit_button("发布"):
+            if j_name:
+                save_data("工厂表", [j_name, j_area, j_price, j_settle, "无"])
+                st.success("工厂发布成功！")
+                st.rerun()
+    
+    df = load_data("工厂表")
+    if not df.empty: st.dataframe(df)
+
+elif menu == "💰 派单记账":
+    st.header("生意流水")
+    df_w = load_data("工友表")
+    df_j = load_data("工厂表")
+    
+    with st.form("deal"):
+        c1, c2 = st.columns(2)
+        w_list = df_w["姓名"].tolist() if not df_w.empty else []
+        j_list = df_j["工厂名称"].tolist() if not df_j.empty else []
         
-        profit_estimate = st.number_input("预计人头费/利润 (元)", value=500)
-        submit = st.form_submit_button("确认送厂")
+        who = c1.selectbox("工友", w_list) if w_list else c1.text_input("工友(暂无数据)")
+        where = c2.selectbox("去向", j_list) if j_list else c2.text_input("工厂(暂无数据)")
+        profit = st.number_input("预估利润", value=500)
+        
+        if st.form_submit_button("确认成交"):
+            today = datetime.now().strftime("%Y-%m-%d")
+            save_data("记录表", [today, who, where, profit, "在职"])
+            st.success("这一单记下来了！")
+            st.rerun()
 
-        if submit:
-            if selected_worker != "无数据" and selected_job != "无数据":
-                new_record = pd.DataFrame({
-                    "日期": [datetime.now().strftime("%Y-%m-%d")],
-                    "工友": [selected_worker],
-                    "去向工厂": [selected_job],
-                    "预估利润": [profit_estimate],
-                    "是否在职": ["是"]
-                })
-                df_records = pd.concat([df_records, new_record], ignore_index=True)
-                save_data(df_records, DATA_FILE_RECORDS)
-                st.success(f"{selected_worker} 已送往 {selected_job}！记得3天后回访。")
-            else:
-                st.error("请先录入工友和工厂信息")
-
-    st.divider()
-    if not df_records.empty:
-        st.subheader("📊 财务看板")
-        total_profit = df_records[df_records["是否在职"]=="是"]["预估利润"].sum()
-        st.metric(label="当前在职预估总收益 (元)", value=f"¥ {total_profit}")
-        st.dataframe(df_records, use_container_width=True)
-    else:
-        st.info("暂无派单记录，快去招人吧！")
+    st.subheader("账本")
+    df_r = load_data("记录表")
+    if not df_r.empty:
+        st.dataframe(df_r)
+        # 简单算个总账
+        total = pd.to_numeric(df_r["利润"], errors='coerce').sum()
+        st.metric("累计毛利", f"¥ {total}")
