@@ -10,22 +10,24 @@ st.set_page_config(page_title="武汉小代理-云端版", layout="wide")
 # --- 核心：连接 Google Sheets ---
 @st.cache_resource
 def get_connection():
-    # 尝试从 Secrets 读取配置
     try:
-        # 兼容两种 Secrets 格式 (直接粘贴JSON内容 或 TOML格式)
+        # 兼容两种 Secrets 格式
         if "gcp_service_account" in st.secrets:
             creds_dict = st.secrets["gcp_service_account"]
         else:
-            # 如果你把 JSON 内容直接粘贴进去了，它通常是字典格式
             creds_dict = dict(st.secrets)
             
-        # 定义权限范围
-        scopes = ["https://www.googleapis.com/auth/spreadsheets"]
+        # 🟢 修正点：同时请求"表格"和"网盘"两个权限，这样才能按名字找文件
+        scopes = [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/drive"
+        ]
+        
         creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
         client = gspread.authorize(creds)
         return client
     except Exception as e:
-        st.error(f"⚠️ 连接失败！请检查 Streamlit Secrets 配置。\n错误信息: {e}")
+        st.error(f"⚠️ 连接失败！请检查 Secrets。\n错误: {e}")
         return None
 
 # --- 核心：读写功能 ---
@@ -34,13 +36,13 @@ def load_data(sheet_name):
     if not client: return pd.DataFrame()
     
     try:
-        sh = client.open("武汉劳务系统数据库") # 这里必须和你建立的表格名字一模一样
+        # 尝试按名字打开表格
+        sh = client.open("武汉劳务系统数据库") 
         try:
             ws = sh.worksheet(sheet_name)
         except:
             # 如果没这个分页，就新建一个
             ws = sh.add_worksheet(title=sheet_name, rows=100, cols=10)
-            # 初始化表头
             if sheet_name == "工友表": ws.append_row(["姓名", "电话", "状态", "备注", "信任等级"])
             elif sheet_name == "工厂表": ws.append_row(["工厂名称", "区域", "工价", "结算", "返费"])
             elif sheet_name == "记录表": ws.append_row(["日期", "工友", "工厂", "利润", "是否在职"])
@@ -48,12 +50,12 @@ def load_data(sheet_name):
         data = ws.get_all_records()
         return pd.DataFrame(data)
     except Exception as e:
-        st.error(f"找不到表格，请确认 Google Sheet 名字叫 '武汉劳务系统数据库' 且已分享给机器人。\n错误: {e}")
+        st.error(f"⚠️ 找不到表格！\n1. 请确认 Google Sheet 名字完全叫 '武汉劳务系统数据库' (不要有空格)\n2. 确认已点 Share 分享给机器人邮箱。\n详细错误: {e}")
         return pd.DataFrame()
 
 def save_data(sheet_name, row_list):
     client = get_connection()
-    if not client: return
+    if not client: return False
     try:
         sh = client.open("武汉劳务系统数据库")
         ws = sh.worksheet(sheet_name)
@@ -78,7 +80,7 @@ if menu == "👥 工友录入":
         if st.form_submit_button("保存"):
             if name:
                 if save_data("工友表", [name, phone, "待业", note, trust]):
-                    st.success(f"已将 {name} 写入云端！")
+                    st.success(f"✅ 已将 {name} 写入云端！")
                     st.rerun()
 
     st.subheader("最新名单")
@@ -96,7 +98,7 @@ elif menu == "🏭 工厂发布":
         if st.form_submit_button("发布"):
             if j_name:
                 save_data("工厂表", [j_name, j_area, j_price, j_settle, "无"])
-                st.success("工厂发布成功！")
+                st.success("✅ 工厂发布成功！")
                 st.rerun()
     
     df = load_data("工厂表")
@@ -119,13 +121,14 @@ elif menu == "💰 派单记账":
         if st.form_submit_button("确认成交"):
             today = datetime.now().strftime("%Y-%m-%d")
             save_data("记录表", [today, who, where, profit, "在职"])
-            st.success("这一单记下来了！")
+            st.success("✅ 这一单记下来了！")
             st.rerun()
 
     st.subheader("账本")
     df_r = load_data("记录表")
     if not df_r.empty:
         st.dataframe(df_r)
-        # 简单算个总账
-        total = pd.to_numeric(df_r["利润"], errors='coerce').sum()
-        st.metric("累计毛利", f"¥ {total}")
+        try:
+            total = pd.to_numeric(df_r["利润"], errors='coerce').sum()
+            st.metric("累计毛利", f"¥ {total}")
+        except: pass
